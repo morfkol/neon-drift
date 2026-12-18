@@ -246,7 +246,8 @@
       FALA <b id="wave">1</b><br>
       <span style="color:#7fd6e8">REKORD <b id="best">0</b></span><br>
       <span style="color:#7fd6e8">PRZECIEKI <b id="leaks">0</b></span><br>
-      <span style="color:#ff2d95">BOSS <b id="bossnum">0/10</b> <span id="bosstimer" style="color:#7fd6e8"></span></span>
+      <span style="color:#ff2d95">BOSS <b id="bossnum">0/10</b> <span id="bosstimer" style="color:#7fd6e8"></span></span><br>
+      <span style="color:#00ffa3" id="reviveRow">KOPIE <b id="revives">0</b></span>
     </div>
   </div>
   <div class="pad">
@@ -366,13 +367,13 @@ const S = {
   wallet:0,               // kredyty wydawalne w sklepie
   bossT:0,                // zegar do następnego bossa
   bossKills:0,            // ilu bossów poległo
-  bossPhase:0, bossAngle:0, bossCharging:0,
   ship:'mk1',             // aktywny statek
   gun:'g0',               // zamontowane działko
   up:null                 // poziomy ulepszeń
 };
 
 /* ---------- ulepszenia ---------- */
+// grupa: 'bron' | 'kadlub' | 'ekonomia'
 const UPGRADES = [
   { id:'dmg',    ico:'✦', nm:'DZIAŁO PLASMOWE', ds:'+1 obrażenie na pocisk',
     cost:[90, 200, 380, 660], max:4 },
@@ -387,7 +388,26 @@ const UPGRADES = [
   { id:'pick',   ico:'⬢', nm:'ZBIERAK KREDYTÓW',ds:'+18% kredytów z zestrzelonych celów',
     cost:[110, 250, 470], max:3 },
   { id:'shield', ico:'⛨', nm:'TARCZA START.',   ds:'+1 sekunda nietykalności na start',
-    cost:[90, 210, 410], max:3 }
+    cost:[90, 210, 410], max:3 },
+
+  { id:'crit',   ico:'✶', nm:'KRYTYCZNE TRAFIENIE', ds:'+7% szansy na podwójne obrażenia',
+    cost:[120, 280, 520, 880], max:4 },
+  { id:'pierce', ico:'↟', nm:'PRZEBICIE POCISKU', ds:'pocisk przelatuje przez +1 wroga',
+    cost:[180, 420, 800], max:3 },
+  { id:'ulti',   ico:'☢', nm:'FALA UDERZENIOWA',  ds:'dash niszczy wszystko wokół i rani bossa',
+    cost:[260, 560], max:2 },
+  { id:'hp',     ico:'❤', nm:'NANOBOTY',          ds:'+0,7 neuronu na sekundę regeneracji',
+    cost:[140, 320, 600, 1000], max:4 },
+  { id:'boss',   ico:'☠', nm:'ANALIZA SŁABOŚCI',  ds:'+15% obrażeń w walkach z bossami',
+    cost:[200, 460, 900], max:3 },
+  { id:'xp',     ico:'⌁', nm:'AKCELERATOR SYGNAŁU', ds:'poziomy i fale wchodzą 12% szybciej',
+    cost:[100, 240, 460, 780], max:4 },
+  { id:'slow',   ico:'≈', nm:'POLE SPOWOLNIENIA', ds:'wrogowie lecą o 8% wolniej',
+    cost:[150, 350, 680], max:3 },
+  { id:'magnet2',ico:'✚', nm:'DRUGI MAGNES',      ds:'+70% zasięgu zbierania monet',
+    cost:[130, 300, 560], max:3 },
+  { id:'revive', ico:'✥', nm:'KOPIA ZAPASOWA',    ds:'+1 darmowe wskrzeszenie w locie',
+    cost:[900, 2400], max:2 }
 ];
 function newUp(){ const u = {}; for(const d of UPGRADES) u[d.id] = 0; return u; }
 
@@ -431,8 +451,12 @@ const SHIPS = [
   { id:'mk6', nm:'MK-6 NEMEZIS',   price:24000, col:'#ffffff', accent:'#ff0040',
     ds:'Maszyna z Ostatniego Protokołu. Sześć luf, prawie niezniszczalna.', hull:1.60, rate:0.55, dmg:3, barrels:6 }
 ];
-function ownedShips(){ return JSON.parse(localStorage.getItem('neondrift_ships') || '["mk1"]'); }
-function saveShips(a){ localStorage.setItem('neondrift_ships', JSON.stringify(a)); }
+let _shipsCache = null, _gunsCache = null;
+function ownedShips(){
+  if(!_shipsCache) _shipsCache = JSON.parse(localStorage.getItem('neondrift_ships') || '["mk1"]');
+  return _shipsCache;
+}
+function saveShips(a){ _shipsCache = a; localStorage.setItem('neondrift_ships', JSON.stringify(a)); }
 function shipDef(){ return SHIPS.find(s => s.id === S.ship) || SHIPS[0]; }
 
 /* ---------- DZIAŁKA (montowane zamiast lufy fabrycznej) ---------- */
@@ -449,12 +473,15 @@ const GUNS = [
   { id:'g4', nm:'PIEKŁO POTRÓJNE', price:19000, col:'#ff0040', mode:3, dmg:1, rate:0.80, spread:20,
     ds:'Potrójne z ciężkim ładunkiem. Szeroki wachlarz.' }
 ];
-function ownedGuns(){ return JSON.parse(localStorage.getItem('neondrift_guns') || '["g0"]'); }
-function saveGuns(a){ localStorage.setItem('neondrift_guns', JSON.stringify(a)); }
+function ownedGuns(){
+  if(!_gunsCache) _gunsCache = JSON.parse(localStorage.getItem('neondrift_guns') || '["g0"]');
+  return _gunsCache;
+}
+function saveGuns(a){ _gunsCache = a; localStorage.setItem('neondrift_guns', JSON.stringify(a)); }
 function gunDef(){ return GUNS.find(g => g.id === S.gun) || GUNS[0]; }
 
 const BOSS_EVERY = 180;       // boss co 3 minuty
-let boss = null, bossNo = 0, bossWarn = 0, bossClearTxt = 0;
+let boss = null, bossNo = 0, bossWarn = 0, bossClearTxt = 0, bossClearReward = 0;
 const bossKills = new Set();  // których już rozwaliłeś (w tym locie)
 function upLvl(id){ return S.up ? S.up[id] : 0; }
 
@@ -471,8 +498,18 @@ function gunMode(){ return Math.max(shipDef().barrels, gunDef().mode); }
 function dashCooldown(){
   return 3.2 * Math.pow(0.82, upLvl('dash'));
 }
-function pickupRadius(){ return 14 + upLvl('magnet') * 22; }
+function pickupRadius(){
+  const base = 14 + upLvl('magnet') * 22;
+  return base * (1 + upLvl('magnet2') * 0.70);     // drugi magnes mnoży cały zasięg
+}
 function creditMult(){ return 1 + upLvl('pick') * 0.12; }
+function critChance(){ return upLvl('crit') * 0.07; }
+function pierceCount(){ return upLvl('pierce'); }        // ile wrogów przelatuje pocisk
+function bossDamageMult(){ return 1 + upLvl('boss') * 0.15; }
+function regenPerSec(){ return upLvl('hp') * 0.7; }
+function enemySlow(){ return 1 - upLvl('slow') * 0.08; }
+function levelMult(){ return 1 - upLvl('xp') * 0.12; }   // szybciej rosną fale i poziomy
+function waveMult(){ return 1 - upLvl('xp') * 0.12; }
 function applyHull(){
   const bonus = upLvl('hull') * 20;
   const mult = shipDef().hull;
@@ -488,7 +525,8 @@ let pendingEnemies = [];     // wrogowie czekający na wejście po zakończeniu 
 const $ = id => document.getElementById(id);
 const elHp = $('hpnum'), elHpFill = $('hpfill'), elScore = $('score'),
       elWave = $('wave'), elLvl = $('lvl'), elLeaks = $('leaks'),
-      elBossNum = $('bossnum'), elBossTimer = $('bosstimer');
+      elBossNum = $('bossnum'), elBossTimer = $('bosstimer'),
+      elRevives = $('revives'), elReviveRow = $('reviveRow');
 
 function hud(){
   elHp.textContent = Math.max(0, Math.round(S.hp));
@@ -500,6 +538,9 @@ function hud(){
   elLvl.textContent = S.level;
   elLeaks.textContent = S.breached;
   elBossNum.textContent = S.bossKills + '/10';
+  const rv = S.revivesLeft || 0;
+  elRevives.textContent = rv;
+  elReviveRow.style.display = upLvl('revive') > 0 ? 'inline' : 'none';
   if(boss) elBossTimer.textContent = '';
   else if(bossNo < BOSSES.length && S.bossT > 0){
     const m = Math.floor(S.bossT / 60), sec = Math.floor(S.bossT % 60);
@@ -641,7 +682,25 @@ function dash(){
   let dir = Math.sign(S.vx);
   if(!dir && S.aimX !== null) dir = Math.sign(S.aimX - S.px);
   S.vx += (dir || 0) * 520;
-  pulse(S.px, S.py, 46, '#ffe600');
+  pulse(S.px, S.py, 46 + upLvl('ulti') * 30, '#ffe600');
+
+  // fala uderzeniowa: dash niszczy wszystko w promieniu i rani bossa
+  const shock = upLvl('ulti');
+  if(shock > 0){
+    const rad = 90 + shock * 55;
+    pulse(S.px, S.py, rad, '#ff2d95');
+    for(const e of enemies){
+      if(e.type === 'ebullet') continue;
+      if(Math.hypot(e.x - S.px, e.y - S.py) < rad){
+        if(e.type === 'tank') hurtEnemy(e, 3 * shock);
+        else hurtEnemy(e, 99);
+      }
+    }
+    if(boss && !boss.dead && !boss.entering){
+      if(Math.hypot(boss.x - S.px, boss.y - S.py) < rad + boss.r) hurtBoss(6 * shock);
+    }
+    S.shake = Math.max(S.shake, 0.25 * shock);
+  }
 }
 function spawn(){
   const r = Math.random();
@@ -715,8 +774,7 @@ function dropCoins(e){
       y: e.y + (Math.random() - 0.5) * e.r,
       vx: (Math.random() - 0.5) * 90,
       vy: -30 - Math.random() * 60,
-      val, wob: Math.random() * 6.28, life: 5.5, got: 0,   // krótko leżą na ekranie
-      magnet: 0
+      val, wob: Math.random() * 6.28, life: 5.5, got: 0    // krótko leżą na ekranie
     });
   }
 }
@@ -734,7 +792,7 @@ function breach(e){
   S.breached++;
   if(navigator.vibrate) navigator.vibrate([22, 40, 22]);
   hud();
-  if(S.hp <= 0) gameOver();
+  if(S.hp <= 0) tryRevive();
 }
 
 function damagePlayer(d){
@@ -743,12 +801,29 @@ function damagePlayer(d){
   S.score = Math.max(0, S.score - 5);
   pulse(S.px, S.py, 60, '#ff2d95');
   if(navigator.vibrate) navigator.vibrate(30);
-  if(S.hp <= 0){
-    S.hp = 0; gameOver();
+  if(S.hp <= 0) tryRevive();
+}
+
+// kopia zapasowa: zamiast śmierci wracasz z częścią neuronów
+function tryRevive(){
+  if(S.revivesLeft > 0){
+    S.revivesLeft--;
+    S.hp = Math.round(S.maxHp * 0.6);
+    S.inv = 3.0;
+    S.dashT = 0.55;
+    S.shake = 0.8;
+    S.reviveTxt = 2.2;
+    for(const p of [...enemies]) p.dead = true;   // czyścimy pole na chwilę
+    enemies = [];
+    pendingEnemies = [];
+    if(navigator.vibrate) navigator.vibrate([40, 60, 40]);
+    return;
   }
+  S.hp = 0; gameOver();
 }
 
 function gameOver(){
+  if(S.over) return;               // nigdy dwa razy w tej samej klatce
   S.running = false; S.over = true;
   if(S.score > S.best){
     S.best = Math.floor(S.score);
@@ -810,6 +885,12 @@ function update(dt){
   S.shake = Math.max(0, S.shake - dt * 1.6);
   S.breachFlash = Math.max(0, S.breachFlash - dt * 2.0);
 
+  // nanoboty: powolna regeneracja neuronów
+  if(S.hp > 0 && S.hp < S.maxHp){
+    const regen = regenPerSec();
+    if(regen > 0) S.hp = Math.min(S.maxHp, S.hp + regen * dt);
+  }
+
   // ── zegar bossa ──
   if(!boss && bossNo < BOSSES.length && S.bossT > 0){
     S.bossT -= dt;
@@ -821,16 +902,17 @@ function update(dt){
   }
   bossWarn = Math.max(0, bossWarn - dt);
   bossClearTxt = Math.max(0, bossClearTxt - dt);
+  S.reviveTxt = Math.max(0, (S.reviveTxt || 0) - dt);
   if(boss) updateBoss(dt);
 
   // tryb oszczędny: gdy na ekranie jest tłok, wyłączamy drogie efekty
-  S.heavy = !(bullets.length > 55 || enemies.length > 45 || parts.length > 110);
+  // tryb oszczędny: przy tłoku wyłączamy drogie cienie w rysowaniu
   S.light = !(bullets.length > 70 || enemies.length > 55 || parts.length > 130);
 
   // poziom i fala
-  const targetLvl = 1 + Math.floor(S.score / 320);
+  const targetLvl = 1 + Math.floor(S.score / (320 * levelMult()));
   if(targetLvl > S.level){ S.level = targetLvl; applyHull(); S.hp = Math.min(S.maxHp, S.hp + 18); pulse(W/2, H*0.78, 90, '#00f0ff'); }
-  const targetWave = 1 + Math.floor(S.score / 260);
+  const targetWave = 1 + Math.floor(S.score / (260 * waveMult()));
   if(targetWave > S.wave) S.wave = targetWave;
 
   // strzał
@@ -841,7 +923,10 @@ function update(dt){
     const spread = gunDef().spread;
     for(let i = 0; i < n; i++){
       const off = (i - (n - 1) / 2) * spread;
-      bullets.push({x: S.px + off, y: S.py - 22, vy: -820, r: 4, dmg: bulletDmg()});
+      const crit = Math.random() < critChance();
+      bullets.push({x: S.px + off, y: S.py - 22, vy: -820, r: 4,
+                    dmg: bulletDmg() * (crit ? 2 : 1), crit,
+                    pierce: pierceCount()});
     }
     S.heat = 1;
     parts.push(...burst(S.px, S.py - 28, 3, gunDef().col, 80));
@@ -872,7 +957,7 @@ function update(dt){
   for(const e of enemies){
     e.hurt = Math.max(0, e.hurt - dt);
     e.wob += dt * 3;
-    e.y += e.vy * dt * (S.tBonus > 0 ? 1.12 : 1);
+    e.y += e.vy * dt * (S.tBonus > 0 ? 1.12 : 1) * enemySlow();
     if(e.vx) e.x += e.vx * dt;
     if(e.type === 'runner' || e.type === 'shooter') e.x += Math.sin(e.wob) * (e.type === 'runner' ? 1.3 : 0.7);
     if(e.type === 'shooter'){
@@ -880,7 +965,7 @@ function update(dt){
       if(e.shootCd <= 0 && e.y > 30 && e.y < H * 0.7){
         e.shootCd = 2.0 + Math.random();
         // dopisujemy do osobnej kolejki — nie wolno rosnąć tablicy w trakcie iteracji
-        pendingEnemies.push({x:e.x, y:e.y + 14, r:6, hp:1, vy: 300, score:0, type:'ebullet', hurt:0, wob:0, noScore:true});
+        pendingEnemies.push({x:e.x, y:e.y + 14, r:6, hp:1, vy: 300, score:0, type:'ebullet', hurt:0, wob:0, bdmg:6, col:'#8a2be2'});
       }
     }
     if(e.y > H + 60 || e.y < -80 || e.x < -60 || e.x > W + 60){
@@ -908,11 +993,13 @@ function update(dt){
   // kolizje pocisk-boss
   if(boss && !boss.dead && !boss.entering){
     for(const bl of bullets){
+      if(!boss) break;              // boss padł w tej samej klatce — koniec pętli
       if(bl.dead) continue;
       if(Math.hypot(boss.x - bl.x, boss.y - bl.y) < boss.r + bl.r){
-        bl.dead = true;
         hurtBoss(bl.dmg);
-        parts.push(...burst(bl.x, bl.y, 5, '#ffffff', 160));
+        parts.push(...burst(bl.x, bl.y, 5, bl.crit ? '#ffe600' : '#ffffff', 160));
+        if(bl.pierce > 0) bl.pierce--;
+        else bl.dead = true;
       }
     }
   }
@@ -920,12 +1007,12 @@ function update(dt){
   // kolizje pocisk-wróg
   for(const b of bullets){
     for(const e of enemies){
-      if(e.dead || e.type === 'ebullet') continue;
+      if(e.dead || e.type === 'ebullet' || b.dead) continue;
       if(Math.hypot(e.x - b.x, e.y - b.y) < e.r + b.r){
-        b.dead = true;
         hurtEnemy(e, b.dmg);
-        parts.push(...burst(b.x, b.y, 4, '#ffe600', 140));
-        break;
+        parts.push(...burst(b.x, b.y, 4, b.crit ? '#ffe600' : '#00f0ff', 140));
+        if(b.pierce > 0) b.pierce--;      // przebija dalej
+        else { b.dead = true; break; }
       }
     }
   }
@@ -989,18 +1076,20 @@ function update(dt){
   }
   for(const p of pulses){ p.life -= dt; p.r = p.max * (1 - p.life / 0.4); if(p.life <= 0) p.dead = true; }
 
-  // bezpieczniki: przy bossie potrafi się nazbierać setki obiektów i gra zaczyna się ciąć
-  if(bullets.length > 90) bullets.splice(0, bullets.length - 90);
-  if(enemies.length > 70) enemies.splice(0, enemies.length - 70);
-  if(parts.length   > 160) parts.splice(0, parts.length - 160);
-  if(coins.length   > 40)  coins.splice(0, coins.length - 40);
-
+  // KRYTYCZNE: filtry muszą iść PRZED limitami.
+  // splice na tablicy z elementami dead przesuwa indeksy i ucina żywe obiekty.
   bullets = bullets.filter(o => !o.dead);
   enemies = enemies.filter(o => !o.dead);
   parts   = parts.filter(o => !o.dead);
   powers  = powers.filter(o => !o.dead);
   coins   = coins.filter(o => !o.dead);
   pulses  = pulses.filter(o => !o.dead);
+
+  // bezpieczniki — dopiero teraz, gdy żadna pętla już po tych tablicach nie idzie
+  if(bullets.length > 90) bullets.length = 90;
+  if(enemies.length > 70) enemies.length = 70;
+  if(parts.length   > 160) parts.length = 160;
+  if(coins.length   > 60)  coins.length = 60;
 
   hud();
 }
@@ -1160,8 +1249,10 @@ function drawEnemy(e){
   ctx.save();
   ctx.translate(e.x, e.y);
   const col = e.col || (e.type === 'tank' ? '#ffe600' : (e.type === 'shooter' ? '#8a2be2' : '#ff2d95'));
-  ctx.shadowColor = e.hurt > 0 ? '#ffffff' : col;
-  ctx.shadowBlur = 14;
+  if(S.light){
+    ctx.shadowColor = e.hurt > 0 ? '#ffffff' : col;
+    ctx.shadowBlur = 14;
+  }
   ctx.strokeStyle = e.hurt > 0 ? '#ffffff' : col;
   ctx.fillStyle = 'rgba(6,2,18,0.86)';
   ctx.lineWidth = 2;
@@ -1201,8 +1292,10 @@ function drawBoss(){
   ctx.translate(b.x, b.y);
   const rage = b.def.rage && b.hp < b.maxHp * 0.35;
   const col = b.hurt > 0 ? '#ffffff' : (rage ? '#ff0040' : b.col);
-  ctx.shadowColor = col;
-  ctx.shadowBlur = 26;
+  if(S.light){
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 26;
+  }
   ctx.strokeStyle = col;
   ctx.fillStyle = 'rgba(6,2,18,0.88)';
   ctx.lineWidth = 3;
@@ -1339,7 +1432,8 @@ function drawWarning(){
   ctx.fillText('⚠ BOSS ZA ' + Math.ceil(bossWarn), W/2, H * 0.40);
   ctx.font = 'bold 11px ui-monospace,monospace';
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(BOSSES[bossNo] ? BOSSES[bossNo].nm : '', W/2, H * 0.40 + 20);
+  const nextBoss = BOSSES[bossNo];
+  if(nextBoss) ctx.fillText(nextBoss.nm, W/2, H * 0.40 + 20);
   ctx.restore();
 }
 
@@ -1417,11 +1511,11 @@ function render(){
   drawBg();
   drawTarget();
 
-  // pociski
+  // pociski — przy tłoku bez cienia (shadowBlur to najdroższa operacja na telefonie)
   for(const b of bullets){
     ctx.save();
-    ctx.shadowColor = '#00f0ff'; ctx.shadowBlur = 14;
-    ctx.fillStyle = '#bffaff';
+    if(S.light){ ctx.shadowColor = b.crit ? '#ffe600' : '#00f0ff'; ctx.shadowBlur = 14; }
+    ctx.fillStyle = b.crit ? '#ffe600' : '#bffaff';
     ctx.beginPath();
     ctx.ellipse(b.x, b.y, b.r, b.r * 2.6, 0, 0, 6.283);
     ctx.fill();
@@ -1471,6 +1565,21 @@ function render(){
 
   drawWarning();
 
+  // komunikat o użyciu kopii zapasowej
+  if(S.reviveTxt > 0){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, S.reviveTxt);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#00ffa3';
+    ctx.shadowColor = '#00ffa3'; ctx.shadowBlur = 18;
+    ctx.font = 'bold 17px ui-monospace,monospace';
+    ctx.fillText('KOPIA ZAPASOWA AKTYWNA', W/2, H * 0.44);
+    ctx.font = 'bold 11px ui-monospace,monospace';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('ZOSTAŁO ' + S.revivesLeft, W/2, H * 0.44 + 20);
+    ctx.restore();
+  }
+
   // komunikat po pokonaniu bossa
   if(bossClearTxt > 0){
     ctx.save();
@@ -1482,7 +1591,7 @@ function render(){
     ctx.fillText('BOSS ZLIKWIDOWANY', W/2, H * 0.42);
     ctx.font = 'bold 11px ui-monospace,monospace';
     ctx.fillStyle = '#ffe600';
-    ctx.fillText('+ ' + (260 + (bossNo-1) * 220) + ' KREDYTÓW', W/2, H * 0.42 + 20);
+    ctx.fillText('+ ' + bossClearReward + ' KREDYTÓW', W/2, H * 0.42 + 20);
     ctx.restore();
   }
 
@@ -1514,12 +1623,18 @@ function render(){
   atkEl.textContent = S.autoFire ? 'AUTO' : 'OGIEŃ';
   atkEl.classList.toggle('on', S.autoFire || S.fireHeld);
 
-  // przycisk sklepu pojawia się, gdy stać cię na cokolwiek
-  const cheapest = Math.min(...UPGRADES
-    .filter(u => upLvl(u.id) < u.max)
-    .map(u => u.cost[upLvl(u.id)]));
-  $('btnShop').style.display =
-    (S.wallet >= cheapest && S.running && !S.paused) ? 'flex' : 'none';
+  // przycisk sklepu: pokazuj, gdy stać cię na cokolwiek ALBO na statek/działko,
+  // i zawsze, gdy nie ma już czego ulepszać (inaczej Math.min([]) = Infinity blokuje przycisk)
+  const modCosts = UPGRADES.filter(u => upLvl(u.id) < u.max).map(u => u.cost[upLvl(u.id)]);
+  const shipCosts = SHIPS.filter(s => !ownedShips().includes(s.id)).map(s => s.price);
+  const gunCosts  = GUNS.filter(g => !ownedGuns().includes(g.id)).map(g => g.price);
+  const all = modCosts.concat(shipCosts, gunCosts);
+  const cheapest = all.length ? Math.min(...all) : Infinity;
+  const canBuySomething = S.wallet >= cheapest;
+  const nothingLeft = all.length === 0;
+  $('btnShop').style.display = (S.running && !S.paused) ? 'flex' : 'none';
+  // podświetlenie, gdy faktycznie stać cię na zakup
+  $('btnShop').style.color = (canBuySomething || nothingLeft) ? '#ffe600' : '#7fd6e8';
 
   // wskaźnik dash
   const dashEl = $('btnDash');
@@ -1545,10 +1660,9 @@ function spawnBoss(){
     def, nm:def.nm, r:def.r, col:def.col,
     hp:def.hp, maxHp:def.hp,
     x:W/2, y:-def.r*2 - 40,
-    phase:0, t:0, angle:0, hurt:0, dead:false,
-    entering:true, shootCd:1.6, minionCd:4, stompCd:5,
-    armor:def.armor || 0, heal:def.heal || 0, minion:def.minion || null,
-    enraged:false, isBoss:true
+    t:0, angle:0, hurt:0, dead:false, earned:0,
+    entering:true, shootCd:1.6, minionCd:4,
+    armor:def.armor || 0, heal:def.heal || 0, minion:def.minion || null
   };
   // boss zjada zwykłe jednostki — czyszczę pole
   enemies = enemies.filter(e => e.type === 'ebullet');
@@ -1558,7 +1672,7 @@ function spawnBoss(){
 
 function hurtBoss(dmg){
   if(!boss || boss.dead) return;
-  let d = Math.max(1, dmg - boss.armor);       // pancerz bossa
+  let d = Math.max(1, Math.round(dmg * bossDamageMult()) - boss.armor);   // analiza słabości + pancerz
   if(boss.def.rage && boss.hp < boss.maxHp * 0.35) d = Math.max(1, Math.round(d * 1.4));
   boss.hp -= d;
   boss.hurt = 0.1;
@@ -1569,7 +1683,7 @@ function hurtBoss(dmg){
   boss.earned = (boss.earned || 0) + pay;
   if(parts.length < 120)
     parts.push(...burst(boss.x + (Math.random()-0.5)*boss.r, boss.y + (Math.random()-0.5)*boss.r, 3, '#ffffff', 190));
-  if(boss.hp <= 0) killBoss();
+  if(boss.hp <= 0){ killBoss(); return; }
 }
 
 function killBoss(){
@@ -1588,13 +1702,21 @@ function killBoss(){
     });
   }
   for(let i=0;i<4;i++) pulse(boss.x + (Math.random()-0.5)*90, boss.y + (Math.random()-0.5)*90, 130, def.col);
-  parts.push(...burst(boss.x, boss.y, 70, def.col, 420));
-  parts.push(...burst(boss.x, boss.y, 40, '#ffffff', 320));
+  // ograniczone efekty — 110 cząstek naraz przekraczało limit tablicy
+  // i ucinało ją w trakcie tej samej klatki
+  const room = Math.max(0, 150 - parts.length);
+  if(room > 0){
+    const n1 = Math.min(room, 40);
+    parts.push(...burst(boss.x, boss.y, n1, def.col, 420));
+    const n2 = Math.min(room - n1, 22);
+    if(n2 > 0) parts.push(...burst(boss.x, boss.y, n2, '#ffffff', 320));
+  }
   S.shake = 1.0;
   if(navigator.vibrate) navigator.vibrate([60, 40, 60, 40, 160]);
   bossKills.add(bossNo);
   S.bossKills++;
   bossClearTxt = 2.6;
+  bossClearReward = reward;
   boss = null;
   bossNo++;
   // następny boss dopiero po pełnym cyklu
@@ -2000,6 +2122,8 @@ function reset(){
     running:true, over:false, paused:false,
     t:0, score:0, wave:1, level:1,
     hp:100, maxHp:100, vx:0, vy:0, tilt:0, breached:0, shake:0, breachFlash:0, aimX:null,
+    px:W/2, py:0, scroll:0, up:S.up, ship:S.ship, gun:S.gun, light:true,
+    revivesLeft:upLvl('revive'), reviveTxt:0,
     wallet:0, bossT:BOSS_EVERY, bossKills:0,
     fireCd:0, fireHeld:false, autoFire:true, dashCd:0, dashT:0,
     inv:0.8, spawnCd:0.7, powerCd:8, tBonus:0, heat:0
