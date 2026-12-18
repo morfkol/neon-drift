@@ -453,7 +453,7 @@ function ownedGuns(){ return JSON.parse(localStorage.getItem('neondrift_guns') |
 function saveGuns(a){ localStorage.setItem('neondrift_guns', JSON.stringify(a)); }
 function gunDef(){ return GUNS.find(g => g.id === S.gun) || GUNS[0]; }
 
-const BOSS_EVERY = 180;       // sekundy między bossami
+const BOSS_EVERY = 180;       // boss co 3 minuty
 let boss = null, bossNo = 0, bossWarn = 0, bossClearTxt = 0;
 const bossKills = new Set();  // których już rozwaliłeś (w tym locie)
 function upLvl(id){ return S.up ? S.up[id] : 0; }
@@ -482,6 +482,7 @@ function applyHull(){
 document.getElementById('best').textContent = S.best;
 
 let bullets = [], enemies = [], parts = [], powers = [], pulses = [], coins = [];
+let pendingEnemies = [];     // wrogowie czekający na wejście po zakończeniu iteracji
 
 /* ---------- hud ---------- */
 const $ = id => document.getElementById(id);
@@ -665,6 +666,16 @@ function spawnPower(){
   powers.push({x: randSpawnX(), y: -30, kind, wob: Math.random()*6.28});
 }
 
+function flushPending(){
+  if(!pendingEnemies.length) return;
+  const room = 70 - enemies.length;              // nigdy ponad limit
+  if(room > 0){
+    const n = Math.min(room, pendingEnemies.length);
+    for(let i = 0; i < n; i++) enemies.push(pendingEnemies[i]);
+  }
+  pendingEnemies.length = 0;
+}
+
 function pulse(x, y, rad, col){ pulses.push({x, y, r: rad * 0.25, max: rad, col, life: 0.4}); }
 function burst(x, y, n, col, sp){
   const out = [];
@@ -812,6 +823,10 @@ function update(dt){
   bossClearTxt = Math.max(0, bossClearTxt - dt);
   if(boss) updateBoss(dt);
 
+  // tryb oszczędny: gdy na ekranie jest tłok, wyłączamy drogie efekty
+  S.heavy = !(bullets.length > 55 || enemies.length > 45 || parts.length > 110);
+  S.light = !(bullets.length > 70 || enemies.length > 55 || parts.length > 130);
+
   // poziom i fala
   const targetLvl = 1 + Math.floor(S.score / 320);
   if(targetLvl > S.level){ S.level = targetLvl; applyHull(); S.hp = Math.min(S.maxHp, S.hp + 18); pulse(W/2, H*0.78, 90, '#00f0ff'); }
@@ -864,10 +879,11 @@ function update(dt){
       e.shootCd -= dt;
       if(e.shootCd <= 0 && e.y > 30 && e.y < H * 0.7){
         e.shootCd = 2.0 + Math.random();
-        enemies.push({x:e.x, y:e.y + 14, r:6, hp:1, vy: 300, score:0, type:'ebullet', hurt:0, wob:0, noScore:true});
+        // dopisujemy do osobnej kolejki — nie wolno rosnąć tablicy w trakcie iteracji
+        pendingEnemies.push({x:e.x, y:e.y + 14, r:6, hp:1, vy: 300, score:0, type:'ebullet', hurt:0, wob:0, noScore:true});
       }
     }
-    if(e.y > H + 60 || e.x < -60 || e.x > W + 60){
+    if(e.y > H + 60 || e.y < -80 || e.x < -60 || e.x > W + 60){
       e.dead = true;
       if(e.type !== 'ebullet') breach(e);   // przeciekło → tracisz życie
     }
@@ -885,6 +901,9 @@ function update(dt){
       }
     }
   }
+
+
+  flushPending();
 
   // kolizje pocisk-boss
   if(boss && !boss.dead && !boss.entering){
@@ -959,6 +978,8 @@ function update(dt){
     }
   }
 
+  flushPending();          // posiłki i pociski bossa dodane w tej klatce
+
   // cząstki
   for(const p of parts){
     p.life -= dt;
@@ -967,6 +988,12 @@ function update(dt){
     if(p.life <= 0) p.dead = true;
   }
   for(const p of pulses){ p.life -= dt; p.r = p.max * (1 - p.life / 0.4); if(p.life <= 0) p.dead = true; }
+
+  // bezpieczniki: przy bossie potrafi się nazbierać setki obiektów i gra zaczyna się ciąć
+  if(bullets.length > 90) bullets.splice(0, bullets.length - 90);
+  if(enemies.length > 70) enemies.splice(0, enemies.length - 70);
+  if(parts.length   > 160) parts.splice(0, parts.length - 160);
+  if(coins.length   > 40)  coins.splice(0, coins.length - 40);
 
   bullets = bullets.filter(o => !o.dead);
   enemies = enemies.filter(o => !o.dead);
@@ -1285,11 +1312,12 @@ function drawBoss(){
   ctx.fillText('BOSS ' + (bossNo+1) + '/10  ' + b.nm, barX, barY - 7);
   ctx.textAlign = 'right';
   ctx.fillText(Math.ceil(b.hp) + ' / ' + b.maxHp, barX + barW, barY - 7);
-  if(b.armor) {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffe600';
-    ctx.fillText('PANCERZ ' + b.armor, W/2, barY + 28);
-  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffe600';
+  const bits = [];
+  if(b.armor) bits.push('PANCERZ ' + b.armor);
+  if(b.earned) bits.push('ZAROBIONE ' + b.earned);
+  if(bits.length) ctx.fillText(bits.join('   ·   '), W/2, barY + 28);
   ctx.restore();
 }
 
@@ -1454,7 +1482,7 @@ function render(){
     ctx.fillText('BOSS ZLIKWIDOWANY', W/2, H * 0.42);
     ctx.font = 'bold 11px ui-monospace,monospace';
     ctx.fillStyle = '#ffe600';
-    ctx.fillText('+ ' + (90 + (bossNo-1) * 110) + ' KREDYTÓW', W/2, H * 0.42 + 20);
+    ctx.fillText('+ ' + (260 + (bossNo-1) * 220) + ' KREDYTÓW', W/2, H * 0.42 + 20);
     ctx.restore();
   }
 
@@ -1534,23 +1562,29 @@ function hurtBoss(dmg){
   if(boss.def.rage && boss.hp < boss.maxHp * 0.35) d = Math.max(1, Math.round(d * 1.4));
   boss.hp -= d;
   boss.hurt = 0.1;
-  parts.push(...burst(boss.x + (Math.random()-0.5)*boss.r, boss.y + (Math.random()-0.5)*boss.r, 5, '#ffffff', 190));
+  // walka z bossem sama zarabia — każde trafienie daje kredyty
+  const pay = Math.max(1, Math.round(d * (1.5 + bossNo * 0.35)));
+  S.wallet += pay;
+  S.score  += 2;
+  boss.earned = (boss.earned || 0) + pay;
+  if(parts.length < 120)
+    parts.push(...burst(boss.x + (Math.random()-0.5)*boss.r, boss.y + (Math.random()-0.5)*boss.r, 3, '#ffffff', 190));
   if(boss.hp <= 0) killBoss();
 }
 
 function killBoss(){
   boss.dead = true;
   const def = boss.def;
-  const reward = 90 + bossNo * 110;            // kredyty rosną z każdym bossem
+  const reward = 260 + bossNo * 220;           // nagroda za pokonanie
   S.wallet += reward;
   S.score  += reward * 3;
   // wysyp monet
-  for(let i = 0; i < 14; i++){
+  for(let i = 0; i < 20; i++){
     coins.push({
       x: boss.x + (Math.random()-0.5)*boss.r*2,
       y: boss.y + (Math.random()-0.5)*boss.r,
       vx:(Math.random()-0.5)*260, vy:-60-Math.random()*220,
-      val: Math.max(6, Math.round(reward/16)), wob:Math.random()*6.28, life:16, got:0
+      val: Math.max(14, Math.round(reward/12)), wob:Math.random()*6.28, life:18, got:0
     });
   }
   for(let i=0;i<4;i++) pulse(boss.x + (Math.random()-0.5)*90, boss.y + (Math.random()-0.5)*90, 130, def.col);
@@ -1572,7 +1606,7 @@ function bossShoot(pattern){
   const rate = d.fire;
   const spd = 250 + bossNo * 14;
   const push = (vx, vy, col, r, dmg) =>
-    enemies.push({ x:boss.x, y:boss.y + boss.r*0.4, vx, vy, r:r||7, hp:1,
+    pendingEnemies.push({ x:boss.x, y:boss.y + boss.r*0.4, vx, vy, r:r||7, hp:1,
                    score:0, type:'ebullet', hurt:0, wob:0, col:col||'#ff2d95', bdmg:dmg||7 });
 
   const aimX = S.px - boss.x, aimY = Math.max(1, S.py - boss.y);
@@ -1609,14 +1643,14 @@ function bossShoot(pattern){
     for(let i = 0; i < 5; i++){
       if(i === gap + 2) continue;
       const x = b6.x0 + (i + 0.5) / 5 * (b6.x1 - b6.x0);
-      enemies.push({ x, y: boss.y + boss.r*0.5, vx:0, vy:spd*0.7, r:9, hp:1,
+      pendingEnemies.push({ x, y: boss.y + boss.r*0.5, vx:0, vy:spd*0.7, r:9, hp:1,
                      score:0, type:'ebullet', hurt:0, wob:0, col:'#ff0040', bdmg:9 });
     }
   } else if(pattern === 'rain'){
     for(let i = 0; i < 5; i++){
       const b6 = bounds();
       const x = b6.x0 + Math.random() * (b6.x1 - b6.x0);
-      enemies.push({ x, y: -20, vx:(Math.random()-0.5)*60, vy:spd*0.8, r:8, hp:1,
+      pendingEnemies.push({ x, y: -20, vx:(Math.random()-0.5)*60, vy:spd*0.8, r:8, hp:1,
                      score:0, type:'ebullet', hurt:0, wob:0, col:'#00ffa3', bdmg:8 });
     }
   }
@@ -1633,7 +1667,7 @@ function bossMinion(){
   if(t === 'runner')  Object.assign(base, {r:12, hp:1, vy:230, score:15, type:'runner', breach:10});
   if(t === 'tank')    Object.assign(base, {r:24, hp:5, vy:110, score:30, type:'tank', breach:26});
   if(t === 'shooter') Object.assign(base, {r:16, hp:2, vy:120, score:25, type:'shooter', breach:14, shootCd:1.2});
-  enemies.push(base);
+  pendingEnemies.push(base);
 }
 
 function updateBoss(dt){
@@ -1649,7 +1683,7 @@ function updateBoss(dt){
 
   // wejście
   if(b.entering){
-    b.y += (topY - b.y) * Math.min(1, dt * 2.2);
+    b.y += (topY - b.y) * Math.min(1, dt * 3.0);
     if(Math.abs(b.y - topY) < 2){ b.y = topY; b.entering = false; }
     return;
   }
@@ -1700,7 +1734,7 @@ function updateBoss(dt){
       stomp:['fan5','wall'], queen:['ring','fan5','aim'], final:['ring','fan5','wall','aim','rain']
     }[d.pat] || ['aim'];
     bossShoot(patterns[Math.random() * patterns.length | 0]);
-    b.shootCd = Math.max(0.34, d.fire * (0.85 + Math.random()*0.4) * rageK);
+    b.shootCd = Math.max(0.52, d.fire * (0.95 + Math.random()*0.45) * rageK);
   }
 
   // posiłki i naprawa (od 7. bossa)
@@ -1978,6 +2012,7 @@ function reset(){
   if(!ownedShips().includes(S.ship)) S.ship = 'mk1';
   if(!ownedGuns().includes(S.gun)) S.gun = 'g0';
   bullets = []; enemies = []; parts = []; powers = []; pulses = []; coins = [];
+  pendingEnemies = [];
   applyHull();
   S.hp = S.maxHp;
   S.inv = Math.max(S.inv, upLvl('shield'));
